@@ -1,0 +1,622 @@
+{
+  "name": "Article Generator",
+  "nodes": [
+    {
+      "id": "4ccdc650-c49e-48b0-84ef-120177517f01",
+      "name": "n8n Form Trigger",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "0b73e31a-0a25-4092-832b-94a17a36a7d3",
+      "parameters": {
+        "formTitle": "Generate an article",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "keyword",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "email",
+              "fieldType": "email",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "max_sections",
+              "fieldType": "number",
+              "placeholder": "8",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "bc0dc310-4ae5-4d64-bcb8-32dbbe8ed5f7",
+      "name": "Research top articles",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2.3,
+      "position": [
+        300,
+        0
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "openAiApi"
+        }
+      },
+      "parameters": {
+        "resource": "text",
+        "operation": "response",
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4o-mini",
+          "cachedResultName": "GPT-4O-MINI"
+        },
+        "responses": {
+          "values": [
+            {
+              "type": "text",
+              "role": "system",
+              "content": "You are a research assistant. Search the web for the top-ranking articles about the keyword. Use only what you actually find. Never invent articles, URLs, numbers or quotes. Return JSON only, no code fences: {\"articles\":[{\"title\":\"...\",\"url\":\"<real URL you opened>\",\"outline\":[\"<heading>\",\"...\"],\"facts\":[{\"fact\":\"<a specific fact or figure, quoted as written>\",\"url\":\"<the page it came from>\"}]}]}"
+            },
+            {
+              "type": "text",
+              "role": "user",
+              "content": "=Keyword: \"{{ $json.keyword }}\". Find 4–5 top-ranking articles. Give each one's outline and 2–3 specific facts."
+            }
+          ]
+        },
+        "simplify": true,
+        "builtInTools": {
+          "webSearch": {
+            "searchContextSize": "medium"
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "1d4b7d66-b5d8-4349-8864-4fea5ae46565",
+      "name": "Build outline",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2.3,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "openAiApi"
+        }
+      },
+      "parameters": {
+        "resource": "text",
+        "operation": "response",
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4o-mini",
+          "cachedResultName": "GPT-4O-MINI"
+        },
+        "responses": {
+          "values": [
+            {
+              "type": "text",
+              "role": "system",
+              "content": "You turn rough research into a comprehensive article outline. Use only facts from the research, each with its URL. Return JSON only, no code fences: {\"title\":\"<article title>\",\"sections\":[{\"heading\":\"...\",\"notes\":\"<what this section covers, 1-2 sentences>\",\"facts\":[{\"fact\":\"...\",\"url\":\"...\"}]}]}. The first section is the introduction and the last is the conclusion."
+            },
+            {
+              "type": "text",
+              "role": "user",
+              "content": "=Keyword: {{ $('n8n Form Trigger').item.json.keyword }}. Write at most {{ $('n8n Form Trigger').item.json.max_sections }} sections. Research: {{ ($json.output?.find(o => o.type === 'message') ?? $json.output?.[0])?.content?.[0]?.text ?? '' }}"
+            }
+          ]
+        },
+        "simplify": true,
+        "builtInTools": {},
+        "options": {}
+      }
+    },
+    {
+      "id": "39bb9ae1-0489-48e8-9e8d-cf0d0ced5556",
+      "name": "Check outline",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1020,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const getText = j => {\n  const msg = Array.isArray(j.output) ? j.output.find(o => o.type === 'message') : null;\n  const fromMsg = msg?.content?.find?.(c => c.type === 'output_text')?.text;\n  return fromMsg ?? j.output?.[0]?.content?.[0]?.text ?? j.message?.content ?? j.text ?? j.content ?? '';\n};\nconst parse = (raw, label) => {\n  try { const m = String(raw).replace(/```(?:json)?/g, '').match(/\\{[\\s\\S]*\\}/); return JSON.parse(m ? m[0] : raw); }\n  catch (e) { throw new Error(label + ' did not return valid JSON: ' + String(raw).slice(0, 200)); }\n};\nconst outline = parse(getText($input.first().json), 'Build outline');\nconst research = parse(getText($('Research top articles').first().json), 'Research');\nconst form = $('n8n Form Trigger').first().json;\n\n// Is the research actually about the keyword?\nconst stop = new Set(['with','from','that','this','what','your','about','into','have','does','when','where','which','their','there','they','them','then','than','will','would','could','should','using','used','best','guide','tips']);\nconst tokens = (String(form.keyword).toLowerCase().match(/[a-z]{4,}/g) || []).filter(t => !stop.has(t));\nconst onTopic = (research.articles || []).filter(a => {\n  const text = (String(a.title || '') + ' ' + (a.outline || []).join(' ')).toLowerCase();\n  return tokens.some(t => text.includes(t));\n});\nif (tokens.length === 0 || onTopic.length < 2) {\n  throw new Error('Research found nothing about \"' + form.keyword + '\" (' + onTopic.length + ' on-topic articles). No article written.');\n}\n\nconst max = Math.min(Math.max(parseInt(form.max_sections) || 8, 1), 10);\nconst sections = (outline.sections || []).filter(s => s.heading).slice(0, max)\n  .map((s, i) => ({ ...s, section_index: i + 1, facts: (s.facts || []).filter(f => f.fact && /^https?:\\/\\//.test(f.url || '')) }));\nif (!outline.title || sections.length === 0) throw new Error('No usable outline for keyword: ' + form.keyword);\n\n// Sources = every on-topic research article + every URL a section cites\nconst urls = [...onTopic.map(a => a.url), ...sections.flatMap(s => s.facts.map(f => f.url))];\nconst sources = [...new Set(urls.filter(u => /^https?:\\/\\//.test(u || '')))];\nreturn [{ json: { title: outline.title, sections, sources, keyword: form.keyword, email: form.email } }];"
+      }
+    },
+    {
+      "id": "33344305-6127-4cb5-aa3a-d3f66663f740",
+      "name": "One item per section",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "sections",
+        "options": {}
+      }
+    },
+    {
+      "id": "448e1626-68c1-4e70-92a7-3bce89da52bd",
+      "name": "Safety limit",
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [
+        1620,
+        0
+      ],
+      "parameters": {
+        "maxItems": 10
+      }
+    },
+    {
+      "id": "e9c5b0ad-e041-4c4a-9377-5a5445b4820c",
+      "name": "Write section",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2.3,
+      "position": [
+        1920,
+        0
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "openAiApi"
+        }
+      },
+      "parameters": {
+        "resource": "text",
+        "operation": "response",
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4o-mini",
+          "cachedResultName": "GPT-4O-MINI"
+        },
+        "responses": {
+          "values": [
+            {
+              "type": "text",
+              "role": "system",
+              "content": "You write ONE section of a longer article. Write only this section: 250–350 words, never below 220 words in simple HTML, an <h2> with the heading, then <p> paragraphs. Use ONLY the facts provided. When you use one, put its source as a link right after it: <a href=\"URL\">source</a>. Never add numbers, statistics or claims that aren't in the facts. Don't repeat what other sections would cover. Output only the HTML, no code fences."
+            },
+            {
+              "type": "text",
+              "role": "user",
+              "content": "=Article title: {{ $('Check outline').first().json.title }} | Section {{ $json.section_index }}: {{ $json.heading }} | What it covers: {{ $json.notes }} | Facts you may use: {{ JSON.stringify($json.facts) }}"
+            }
+          ]
+        },
+        "simplify": true,
+        "builtInTools": {},
+        "options": {}
+      }
+    },
+    {
+      "id": "47dec883-67b1-4dad-bdf0-5eff6fe580dc",
+      "name": "Image idea",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2.3,
+      "position": [
+        2280,
+        0
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "openAiApi"
+        }
+      },
+      "parameters": {
+        "resource": "text",
+        "operation": "response",
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4o-mini",
+          "cachedResultName": "GPT-4O-MINI"
+        },
+        "responses": {
+          "values": [
+            {
+              "type": "text",
+              "role": "system",
+              "content": "Describe one simple visual scene that illustrates this article section, in one sentence. No text, letters or logos in the scene. Output only the sentence."
+            },
+            {
+              "type": "text",
+              "role": "user",
+              "content": "={{ ($json.output?.find(o => o.type === 'message') ?? $json.output?.[0])?.content?.[0]?.text ?? '' }}"
+            }
+          ]
+        },
+        "simplify": true,
+        "builtInTools": {},
+        "options": {}
+      }
+    },
+    {
+      "id": "4959d59f-63d7-4802-bd75-908cc87b7ea9",
+      "name": "Generate image",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2.3,
+      "position": [
+        0,
+        420
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "openAiApi"
+        }
+      },
+      "parameters": {
+        "resource": "image",
+        "operation": "generate",
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-image-2.6-sunburst",
+          "cachedResultName": "GPT-IMAGE-2.6-SUNBURST"
+        },
+        "prompt": "={{ ($json.output?.find(o => o.type === 'message') ?? $json.output?.[0])?.content?.[0]?.text ?? '' }}, pen hand-drawn illustration, light background, no text",
+        "options": {
+          "size": "1024x1024"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "22bfe9cc-1f68-48f4-9203-89a6cc7c8d1b",
+      "name": "Upload image",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        300,
+        420
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "googleDriveOAuth2Api"
+        }
+      },
+      "parameters": {
+        "resource": "file",
+        "operation": "upload",
+        "name": "=section-{{ $('One item per section').item.json.section_index }}-{{ $now.toFormat('yyyyMMdd-HHmm') }}.png",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "REPLACE_WITH_YOUR_DRIVE_ID"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_YOUR_FOLDER_ID"
+        },
+        "inputDataFieldName": "data",
+        "options": {}
+      }
+    },
+    {
+      "id": "d229777c-e4b1-4417-a2fd-4f661135fa54",
+      "name": "Share image",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        600,
+        420
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "googleDriveOAuth2Api"
+        }
+      },
+      "parameters": {
+        "resource": "file",
+        "operation": "share",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.id }}"
+        },
+        "permissionsUi": {
+          "permissionsValues": {
+            "role": "reader",
+            "type": "anyone"
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "440a889c-237a-4f0e-9722-fc564e6d3b8a",
+      "name": "Section + image",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const s = $('One item per section').item.json;\nconst w = $('Write section').item.json;\nconst html = (w.output?.[0]?.content?.[0]?.text ?? w.message?.content ?? w.text ?? '').replace(/^```(?:html)?\\s*|\\s*```$/g, '').trim();\nreturn { json: { section_index: s.section_index, heading: s.heading, html, image_url: 'https://drive.google.com/uc?export=view&id=' + $('Upload image').item.json.id } };"
+      }
+    },
+    {
+      "id": "4b46dcb2-4a32-4d24-80b0-62f88d06eb3f",
+      "name": "Collect sections",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        1200,
+        420
+      ],
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "options": {}
+      }
+    },
+    {
+      "id": "ddafa2a4-26c0-41b1-8440-f8eeb31b611f",
+      "name": "Build doc",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        420
+      ],
+      "parameters": {
+        "jsCode": "const o = $('Check outline').first().json;\nconst secs = [...$input.first().json.data].sort((a, b) => a.section_index - b.section_index);\nconst esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');\nlet body = `<h1>${esc(o.title)}</h1>`;\nfor (const s of secs) body += s.html + `<p><img src=\"${s.image_url}\" width=\"600\"></p>`;\nif (o.sources.length) body += '<h2>Sources</h2><ul>' + o.sources.map(u => `<li><a href=\"${u}\">${esc(u)}</a></li>`).join('') + '</ul>';\nconst html = `<html><head><meta charset=\"UTF-8\"></head><body>${body}</body></html>`;\nconst b = 'artgen_boundary_7f3a';\nconst meta = JSON.stringify({ name: o.title, mimeType: 'application/vnd.google-apps.document', parents: ['YOUR_ARTICLES_FOLDER_ID'] });\nconst multipart = `--${b}\\r\\nContent-Type: application/json; charset=UTF-8\\r\\n\\r\\n${meta}\\r\\n--${b}\\r\\nContent-Type: text/html; charset=UTF-8\\r\\n\\r\\n${html}\\r\\n--${b}--`;\nreturn [{ json: { title: o.title, email: o.email, sections: secs.length, multipart } }];"
+      }
+    },
+    {
+      "id": "8aae5545-9273-4698-994d-9f2003db43c0",
+      "name": "Create Google Doc",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1800,
+        420
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "googleDriveOAuth2Api"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "multipart/related; boundary=artgen_boundary_7f3a",
+        "body": "={{ $json.multipart }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "d26e51b0-fc21-421d-bedd-da1a8bd6c055",
+      "name": "Send link",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2100,
+        420
+      ],
+      "webhookId": "6ce8dc65-a697-437f-913e-73005d5677ee",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "gmailOAuth2"
+        }
+      },
+      "parameters": {
+        "sendTo": "={{ $('Build doc').item.json.email }}",
+        "subject": "=Your article draft: {{ $('Build doc').item.json.title }}",
+        "emailType": "text",
+        "message": "=Your article draft is ready ({{ $('Build doc').item.json.sections }} sections):\nhttps://docs.google.com/document/d/{{ $json.id }}/edit\n\nPlease review and edit it before publishing.",
+        "options": {
+          "appendAttribution": false
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "n8n Form Trigger": {
+      "main": [
+        [
+          {
+            "node": "Research top articles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Research top articles": {
+      "main": [
+        [
+          {
+            "node": "Build outline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build outline": {
+      "main": [
+        [
+          {
+            "node": "Check outline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check outline": {
+      "main": [
+        [
+          {
+            "node": "One item per section",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per section": {
+      "main": [
+        [
+          {
+            "node": "Safety limit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Safety limit": {
+      "main": [
+        [
+          {
+            "node": "Write section",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write section": {
+      "main": [
+        [
+          {
+            "node": "Image idea",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Image idea": {
+      "main": [
+        [
+          {
+            "node": "Generate image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate image": {
+      "main": [
+        [
+          {
+            "node": "Upload image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload image": {
+      "main": [
+        [
+          {
+            "node": "Share image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Share image": {
+      "main": [
+        [
+          {
+            "node": "Section + image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Section + image": {
+      "main": [
+        [
+          {
+            "node": "Collect sections",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect sections": {
+      "main": [
+        [
+          {
+            "node": "Build doc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build doc": {
+      "main": [
+        [
+          {
+            "node": "Create Google Doc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Google Doc": {
+      "main": [
+        [
+          {
+            "node": "Send link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Africa/Lagos"
+  },
+  "tags": [],
+  "meta": {}
+}
